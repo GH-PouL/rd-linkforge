@@ -11,6 +11,9 @@ import (
 )
 
 // Service implements the Shortener interface.
+// Shorten and Delete are not safe for concurrent use.
+// Resolve is safe for concurrent use with a concurrency-safe cache
+// as long as no Shorten or Delete calls run concurrently.
 type Service struct {
 	store  Store
 	cache  Cache
