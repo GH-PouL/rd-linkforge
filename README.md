@@ -16,7 +16,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 - M4: Generic LRU cache, trie, TopK heap, random Base62 short-code
   generator, cache integration and benchmarks.
 - M5: Concurrent click ingestion pipeline, worker pool,
-  analytics counters and concurrency-safe LRU cache.  
+  analytics counters and concurrency-safe LRU cache.
 
 The remaining milestones are under development.
 
