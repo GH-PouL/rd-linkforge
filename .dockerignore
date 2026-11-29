@@ -1,0 +1,12 @@
+.git
+.github
+.vscode
+.idea
+.claude
+.env
+.env.local
+bin/
+*.exe
+*.prof
+*.jsonl
+*.csv

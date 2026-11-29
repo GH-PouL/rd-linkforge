@@ -7,7 +7,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-**Milestones M1–M5 are implemented.**
+**Milestones M1–M6 are implemented.**
 
 - M1: Base62 codec, Link model and in-memory store.
 - M2: Shortener service with Shorten, Resolve, List and Delete operations.
@@ -17,6 +17,8 @@ The design is specified in the project TDD; this repository is the skeleton it d
   generator, cache integration and benchmarks.
 - M5: Concurrent click ingestion pipeline, worker pool,
   analytics counters and concurrency-safe LRU cache.
+- M6: TCP resolver, graceful shutdown, network client
+  and multi-stage Docker image running as a non-root user.
 
 The remaining milestones are under development.
 
@@ -110,10 +112,11 @@ The service uses the `link.Store` interface and an in-memory implementation.
 
 ## Testing
 
-Run all tests:
+Run all tests in both modules with the race detector:
 
 ```bash
-go test ./...
+go test -race ./...
+go test -race ./pkg/...
 ```
 
 
@@ -157,7 +160,7 @@ The Trie benchmark uses approximately 10,000 words and requests up to 10 matchin
 
 ## Operator CLI
 
-The `linkctl` command supports four subcommands.
+The `linkctl` command supports five subcommands.
 
 
 ### Version
@@ -185,3 +188,27 @@ go test -cover ./internal/config ./internal/linkio ./cmd/linkctl
 - Workers drain the queue, flush their remaining batches and terminate.
 - If the shutdown deadline expires, the pipeline cancels its internal context.
 - LRU uses a single Mutex because even Get modifies the usage order.
+
+
+## TCP resolver and Docker
+
+The TCP resolver listens on port 7070 and handles concurrent client connections.
+
+| Request | Response |
+|---|---|
+| `PING` | `PONG` |
+| `RESOLVE <code>` | `OK <target>` or `ERR not_found` |
+| `QUIT` | Closes the connection |
+| Invalid command | `ERR bad_request` |
+| Line over 4096 bytes | `ERR line_too_long` |
+| Internal error | `ERR internal` |
+
+```bash
+go run ./cmd/linkctl import -in urls.txt -db links.jsonl
+docker build -t linkforged .
+docker run -d --name linkforged -p 127.0.0.1:7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" -e LF_PG_DSN=unused -e LF_MONGO_URI=unused -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef linkforged -db /data/links.jsonl
+go run ./cmd/linkctl resolve 000001
+docker stop linkforged
+docker logs linkforged
+docker rm linkforged
+```
