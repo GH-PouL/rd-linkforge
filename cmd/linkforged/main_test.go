@@ -8,14 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"path/filepath"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/skskuzan/rd-linkforge/internal/link"
-	"github.com/skskuzan/rd-linkforge/internal/linkio"
+	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 )
 
 func validEnv(addr string) map[string]string {
@@ -53,18 +55,6 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-func writeTestDB(t *testing.T, links []link.Link) string {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "links.jsonl")
-
-	if err := linkio.SaveFile(path, links); err != nil {
-		t.Fatal(err)
-	}
-
-	return path
-}
-
 func checkNoSecrets(t *testing.T, output string, env map[string]string) {
 	t.Helper()
 
@@ -86,11 +76,10 @@ func TestRunUsageErrors(t *testing.T) {
 		args     []string
 		badLevel bool
 	}{
-		{"missing db", nil, false},
-		{"empty db", []string{"-db", ""}, false},
+		{"extra argument", []string{"extra"}, false},
+		{"old db flag", []string{"-db", "db.jsonl"}, false},
 		{"unknown flag", []string{"-unknown"}, false},
-		{"extra argument", []string{"-db", "db.jsonl", "extra"}, false},
-		{"invalid log level", []string{"-db", "db.jsonl"}, true},
+		{"invalid log level", nil, true},
 	}
 
 	for _, tt := range tests {
@@ -124,87 +113,57 @@ func TestRunUsageErrors(t *testing.T) {
 }
 
 func TestRunStartupErrors(t *testing.T) {
-	emptyDB := writeTestDB(t, nil)
-
-	duplicateDB := writeTestDB(t, []link.Link{
-		{ID: 1, Code: "abc", Target: "https://example.com"},
-		{ID: 2, Code: "abc", Target: "https://go.dev"},
-	})
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-
 	tests := []struct {
-		name    string
-		db      string
-		addr    string
-		invalid bool
-		want    string
+		name   string
+		change func(map[string]string)
+		want   string
 	}{
 		{
-			"invalid configuration",
-			emptyDB,
-			"127.0.0.1:7070",
-			true,
-			"invalid configuration:",
+			name: "invalid configuration",
+			change: func(env map[string]string) {
+				env["LF_CACHE_SIZE"] = "0"
+			},
+			want: "invalid configuration:",
 		},
 		{
-			"missing database",
-			filepath.Join(t.TempDir(), "missing.jsonl"),
-			"127.0.0.1:7070",
-			false,
-			"load database:",
-		},
-		{
-			"duplicate code",
-			duplicateDB,
-			"127.0.0.1:7070",
-			false,
-			"restore link",
-		},
-		{
-			"busy address",
-			emptyDB,
-			listener.Addr().String(),
-			false,
-			"start resolver:",
+			name: "postgres unavailable",
+			change: func(env map[string]string) {
+				env["LF_PG_DSN"] = "postgres://postgres:secret@127.0.0.1:1/x?connect_timeout=1"
+			},
+			want: "connect to postgres:",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := validEnv(tt.addr)
-
-			if tt.invalid {
-				env["LF_CACHE_SIZE"] = "0"
-			}
+			env := validEnv("127.0.0.1:7070")
+			tt.change(env)
 
 			ctx, cancel := context.WithTimeout(
-				context.Background(), 5*time.Second,
+				context.Background(),
+				5*time.Second,
 			)
 			defer cancel()
 
 			var stderr bytes.Buffer
 
-			got := run(
-				ctx,
-				[]string{"-db", tt.db},
-				testEnv(env),
-				&stderr,
-			)
+			got := run(ctx, nil, testEnv(env), &stderr)
 
 			if got != 1 {
 				t.Errorf("exit = %d, want 1", got)
 			}
 
-			if !strings.Contains(stderr.String(), tt.want) {
-				t.Errorf("unexpected stderr: %s", stderr.String())
+			output := stderr.String()
+
+			if !strings.Contains(output, tt.want) {
+				t.Errorf("unexpected stderr: %s", output)
 			}
 
-			checkNoSecrets(t, stderr.String(), env)
+			checkNoSecrets(t, output, env)
+
+			if strings.Contains(output, "secret") {
+				t.Error("stderr contains the database password")
+			}
 		})
 	}
 }
@@ -269,23 +228,79 @@ func askResolver(addr, command string) (string, error) {
 }
 
 func TestRunFullLifecycle(t *testing.T) {
-	db := writeTestDB(t, []link.Link{
-		{
-			ID:     1,
-			Code:   "abc",
-			Target: "https://example.com",
-		},
-		{
-			ID:     2,
-			Code:   "old",
-			Target: "https://old.example",
-			ExpiresAt: time.Date(
-				2000, 1, 1, 0, 0, 0, 0, time.UTC,
-			),
-		},
+	dsn := os.Getenv("LF_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("LF_TEST_PG_DSN is not set")
+	}
+
+	dbCtx, dbCancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer dbCancel()
+
+	pool, err := pgxpool.New(dbCtx, dsn)
+	if err != nil {
+		t.Fatal("failed to initialize test database pool")
+	}
+	t.Cleanup(pool.Close)
+
+	if err := pool.Ping(dbCtx); err != nil {
+		t.Fatal("failed to connect to test database")
+	}
+
+	if err := postgres.Migrate(dbCtx, pool); err != nil {
+		t.Fatal("failed to migrate test database")
+	}
+
+	st := postgres.NewLinkStore(pool)
+
+	// Unique codes keep this test independent of other database tests.
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	activeCode := "hw7-active-" + suffix
+	expiredCode := "hw7-expired-" + suffix
+	unknownCode := "hw7-unknown-" + suffix
+
+	createLink := func(l link.Link) link.Link {
+		t.Helper()
+
+		created, err := st.Create(dbCtx, l)
+		if err != nil {
+			t.Fatal("failed to create test link")
+		}
+
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(
+				context.Background(),
+				5*time.Second,
+			)
+			defer cancel()
+
+			if err := st.Delete(ctx, created.ID); err != nil {
+				t.Error("failed to delete test link")
+			}
+		})
+
+		return created
+	}
+
+	createLink(link.Link{
+		Code:    activeCode,
+		Target:  "https://example.com",
+		OwnerID: "hw7-test",
+	})
+
+	createLink(link.Link{
+		Code:    expiredCode,
+		Target:  "https://old.example",
+		OwnerID: "hw7-test",
+		ExpiresAt: time.Date(
+			2000, 1, 1, 0, 0, 0, 0, time.UTC,
+		),
 	})
 
 	env := validEnv(freeAddr(t))
+	env["LF_PG_DSN"] = dsn
 
 	writer := &readyWriter{
 		ready: make(chan string, 1),
@@ -301,7 +316,7 @@ func TestRunFullLifecycle(t *testing.T) {
 
 		exitCode = run(
 			ctx,
-			[]string{"-db", db},
+			nil,
 			testEnv(env),
 			writer,
 		)
@@ -323,7 +338,7 @@ func TestRunFullLifecycle(t *testing.T) {
 	case addr = <-writer.ready:
 	case <-done:
 		t.Fatalf("server exited early: %s", writer.String())
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("server did not start in time")
 	}
 
@@ -331,10 +346,10 @@ func TestRunFullLifecycle(t *testing.T) {
 		command string
 		want    string
 	}{
-		{"RESOLVE abc", "OK https://example.com"},
-		{"RESOLVE abc", "OK https://example.com"},
-		{"RESOLVE nope", "ERR not_found"},
-		{"RESOLVE old", "ERR not_found"},
+		{"RESOLVE " + activeCode, "OK https://example.com"},
+		{"RESOLVE " + activeCode, "OK https://example.com"},
+		{"RESOLVE " + unknownCode, "ERR not_found"},
+		{"RESOLVE " + expiredCode, "ERR not_found"},
 		{"PING", "PONG"},
 	}
 
