@@ -3,11 +3,13 @@ package shortid
 import (
 	"fmt"
 	"io"
+	"sync"
 )
 
 // CodeGenerator generates six-character Base62 codes.
-// It is not safe for concurrent use.
+// It is safe for concurrent use.
 type CodeGenerator struct {
+	mu      sync.Mutex
 	random  io.Reader
 	counter uint16
 }
@@ -21,6 +23,9 @@ func NewCodeGenerator(random io.Reader) *CodeGenerator {
 var _ Generator = (*CodeGenerator)(nil)
 
 func (g *CodeGenerator) Next() (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
 	var buf [3]byte
 
 	if _, err := io.ReadFull(g.random, buf[:]); err != nil {

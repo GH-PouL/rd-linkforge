@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 )
 
@@ -95,5 +96,56 @@ func TestCodeGeneratorCounterWrap(t *testing.T) {
 
 	if g.counter != 1 {
 		t.Errorf("counter = %d, want 1", g.counter)
+	}
+}
+
+func TestCodeGeneratorConcurrent(t *testing.T) {
+	const workers = 20
+	const codesPerWorker = 100
+	const total = workers * codesPerWorker
+
+	random := bytes.NewReader(
+		bytes.Repeat([]byte{0, 0, 1}, total),
+	)
+
+	g := NewCodeGenerator(random)
+
+	var wg sync.WaitGroup
+
+	codes := make(chan string, total)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < codesPerWorker; j++ {
+				code, err := g.Next()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+
+				codes <- code
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(codes)
+
+	seen := make(map[string]bool, total)
+
+	for code := range codes {
+		if seen[code] {
+			t.Errorf("duplicate code: %q", code)
+		}
+
+		seen[code] = true
+	}
+
+	if len(seen) != total {
+		t.Errorf("got %d unique codes, want %d", len(seen), total)
 	}
 }

@@ -10,15 +10,22 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/base62"
 )
 
+// CodeGenerator hands out random short codes.
+// A generator is safe for concurrent use.
+type CodeGenerator interface {
+	Next() (string, error)
+}
+
 // Service implements the Shortener interface.
-// Shorten and Delete are not safe for concurrent use.
-// Resolve is safe for concurrent use with a concurrency-safe cache
-// as long as no Shorten or Delete calls run concurrently.
+// Resolve, List and Delete are safe for concurrent use
+// when the store and cache are safe for concurrent use.
+// Shorten is also safe when a code generator is configured.
 type Service struct {
-	store  Store
-	cache  Cache
-	nextID uint64
-	now    func() time.Time
+	store     Store
+	cache     Cache
+	generator CodeGenerator
+	nextID    uint64
+	now       func() time.Time
 }
 
 type Option func(*Service)
@@ -41,6 +48,14 @@ func WithFirstID(id uint64) Option {
 func WithCache(c Cache) Option {
 	return func(s *Service) {
 		s.cache = c
+	}
+}
+
+// WithCodeGenerator makes Shorten use generated codes
+// and leave ID assignment to the store.
+func WithCodeGenerator(g CodeGenerator) Option {
+	return func(s *Service) {
+		s.generator = g
 	}
 }
 
@@ -76,7 +91,7 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 		return Link{}, ErrInvalidExpiry
 	}
 
-	if req.Alias != "" {
+	if req.Alias != "" && s.generator == nil {
 		if len(req.Alias) < 3 || len(req.Alias) > 32 {
 			return Link{}, &AliasError{
 				Alias: req.Alias,
@@ -105,7 +120,7 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 			}
 		}
 	}
-	if req.Alias != "" {
+	if req.Alias != "" && s.generator == nil {
 		_, err := s.store.ByCode(ctx, req.Alias)
 
 		switch {
@@ -129,11 +144,22 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 	}
 
 	for attempt := 0; attempt < attempts; attempt++ {
-		id := s.nextID
-
+		var id uint64
 		code := req.Alias
-		if code == "" {
-			code = base62.EncodeWidth(id, 6)
+
+		if s.generator == nil {
+			id = s.nextID
+
+			if code == "" {
+				code = base62.EncodeWidth(id, 6)
+			}
+		} else if code == "" {
+			generated, err := s.generator.Next()
+			if err != nil {
+				return Link{}, fmt.Errorf("generate code: %w", err)
+			}
+
+			code = generated
 		}
 
 		l := Link{
@@ -147,7 +173,10 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 
 		created, err := s.store.Create(ctx, l)
 		if err == nil {
-			s.nextID++
+			if s.generator == nil {
+				s.nextID++
+			}
+
 			return created, nil
 		}
 
@@ -159,8 +188,10 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 				}
 			}
 
-			// A generated-code collision consumes an ID.
-			s.nextID++
+			if s.generator == nil {
+				s.nextID++
+			}
+
 			continue
 		}
 
@@ -168,7 +199,6 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 	}
 
 	return Link{}, fmt.Errorf("generated code collisions: %w", ErrAliasTaken)
-
 }
 
 func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
