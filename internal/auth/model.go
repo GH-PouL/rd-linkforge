@@ -14,9 +14,18 @@ type User struct {
 }
 
 // Credentials is a login attempt.
-type Credentials struct{}
+type Credentials struct {
+	Email    string
+	Password string
+}
 
 // Claims is the verified content of an access token.
-type Claims struct{}
+type Claims struct {
+	UserID    string
+	ExpiresAt time.Time
+}
 
-type Token struct{}
+type Token struct {
+	Value     string
+	ExpiresAt time.Time
+}
