@@ -4,33 +4,71 @@ import (
 	"container/list"
 	"errors"
 	"sync"
+	"time"
 )
 
 type entry[K comparable, V any] struct {
-	key   K
-	value V
+	key       K
+	value     V
+	expiresAt time.Time
 }
 
 // LRU is a least-recently-used cache.
 // It is safe for concurrent use.
+// Expiration is lazy: Len and Keys may include expired entries.
 type LRU[K comparable, V any] struct {
 	mu       sync.Mutex
 	capacity int
 	items    map[K]*list.Element
 	order    *list.List
+	ttl      time.Duration
+	now      func() time.Time
 }
 
 var ErrInvalidCapacity = errors.New("cache: capacity must be positive")
 
-func NewLRU[K comparable, V any](capacity int) (*LRU[K, V], error) {
+type options struct {
+	ttl time.Duration
+	now func() time.Time
+}
+
+type Option func(*options)
+
+func WithTTL(ttl time.Duration) Option {
+	return func(o *options) {
+		if ttl > 0 {
+			o.ttl = ttl
+		}
+	}
+}
+
+func WithClock(now func() time.Time) Option {
+	return func(o *options) {
+		if now != nil {
+			o.now = now
+		}
+	}
+}
+
+func NewLRU[K comparable, V any](capacity int, opts ...Option) (*LRU[K, V], error) {
 	if capacity <= 0 {
 		return nil, ErrInvalidCapacity
+	}
+
+	cfg := options{
+		now: time.Now,
+	}
+
+	for _, opt := range opts {
+		opt(&cfg)
 	}
 
 	return &LRU[K, V]{
 		capacity: capacity,
 		items:    make(map[K]*list.Element),
 		order:    list.New(),
+		ttl:      cfg.ttl,
+		now:      cfg.now,
 	}, nil
 }
 
@@ -47,12 +85,21 @@ func (c *LRU[K, V]) Get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	var zero V
+
 	if elem, ok := c.items[key]; ok {
+		item := elem.Value.(entry[K, V])
+
+		if !item.expiresAt.IsZero() && !c.now().Before(item.expiresAt) {
+			delete(c.items, key)
+			c.order.Remove(elem)
+			return zero, false
+		}
+
 		c.order.MoveToFront(elem)
-		return elem.Value.(entry[K, V]).value, true
+		return item.value, true
 	}
 
-	var zero V
 	return zero, false
 }
 
@@ -60,8 +107,17 @@ func (c *LRU[K, V]) Put(key K, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	item := entry[K, V]{
+		key:   key,
+		value: value,
+	}
+
+	if c.ttl > 0 {
+		item.expiresAt = c.now().Add(c.ttl)
+	}
+
 	if elem, ok := c.items[key]; ok {
-		elem.Value = entry[K, V]{key: key, value: value}
+		elem.Value = item
 		c.order.MoveToFront(elem)
 		return
 	}
@@ -74,10 +130,7 @@ func (c *LRU[K, V]) Put(key K, value V) {
 		c.order.Remove(oldest)
 	}
 
-	elem := c.order.PushFront(entry[K, V]{
-		key:   key,
-		value: value,
-	})
+	elem := c.order.PushFront(item)
 	c.items[key] = elem
 }
 
