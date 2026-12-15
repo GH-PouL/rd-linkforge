@@ -91,7 +91,7 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 		return Link{}, ErrInvalidExpiry
 	}
 
-	if req.Alias != "" && s.generator == nil {
+	if req.Alias != "" {
 		if len(req.Alias) < 3 || len(req.Alias) > 32 {
 			return Link{}, &AliasError{
 				Alias: req.Alias,

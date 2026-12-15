@@ -7,7 +7,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-**Milestones M1–M7 are implemented.**
+**Milestones M1–M8 are implemented.**
 
 - M1: Base62 codec, Link model and in-memory store.
 - M2: Shortener service with Shorten, Resolve, List and Delete operations.
@@ -21,7 +21,9 @@ The design is specified in the project TDD; this repository is the skeleton it d
   and multi-stage Docker image running as a non-root user.
 - M7: PostgreSQL stores for links and users, MongoDB storage
   for raw click events, database-assigned IDs, concurrency-safe
-  short-code generator and Docker Compose integration.  
+  short-code generator and Docker Compose integration.
+- M8: REST API, bcrypt authentication, JWT authorization,
+  OpenAPI documentation, LRU cache TTL and full service integration.
 
 The remaining milestones are under development.
 
@@ -30,11 +32,11 @@ The remaining milestones are under development.
 
 ```
 cmd/
-  linkforged/               service binary                              M6 / M7
+  linkforged/    service binary                                        M6–M8
   linkctl/                  operator CLI                               M3 / M6
 
 pkg/                        reusable libraries — a separate Go module
-  cache/    LRU[K,V]        concurrency-safe LRU cache                  M4 / M5
+  cache/                    concurrency-safe LRU cache with TTL        M4–M8
   trie/     Trie            prefix index for alias autocomplete        M4
   topk/     TopK            top-N ranking using a bounded heap          M4
   shortid/  CodeGenerator   concurrency-safe Base62 code generator      M4 / M7
@@ -51,12 +53,13 @@ internal/                   application code
             Store           append-only raw event persistence           M7
             Aggregator      time series and top-N queries               M5
             Publisher       fan-out to live WebSocket subscribers       M9
-  auth/     Issuer          access token minting                        M9
-            Verifier        token validation for middleware             M9
+  auth/     Issuer          access token minting                        M8
+            Verifier        token validation for middleware             M8
             UserStore       account persistence                         M7
   transport/
-            Server          uniform listener lifecycle                 M6 / M8
+            Server          uniform listener lifecycle                  M6 / M8
     tcp/                    TCP resolver implementation                 M6
+    rest/                   REST API and OpenAPI                        M8
   config/   Loader          environment-only configuration              M3
   observability/Metrics     counters and histograms                     M10
   linkio/                   text, JSONL and CSV import/export           M3
@@ -231,10 +234,10 @@ docker compose stop app
 docker compose logs app
 ```
 
-Docker sends SIGTERM to the service when stopping the container.
-The resolver stops accepting new connections, closes idle
-connections and allows active requests to finish before closing
-the PostgreSQL connection pool.
+On SIGTERM, the HTTP and TCP listeners stop accepting new
+connections and complete active requests. The click pipeline
+then drains its queue, the counters stop, and the database
+connections are closed.
 
 
 ## Databases
@@ -263,5 +266,61 @@ Start the complete service:
 docker compose up -d --build --wait
 ```
 
-MongoDB integration with the running service is deferred to M8.
 Database integration tests must use dedicated development databases.
+
+
+## REST API and Authentication (HW8)
+
+The HTTP server listens on port 8080 alongside the TCP resolver
+on port 7070.
+
+- Passwords are hashed with bcrypt (cost 12).
+- Access tokens are signed with HS256 and expire after 15 minutes.
+- The LRU cache uses a five-minute TTL with lazy expiration.
+- Redirects submit click events asynchronously to the MongoDB pipeline.
+- Click statistics are maintained by in-memory counters.
+- Raw click events persist across restarts; counters start from zero.
+
+### HTTP endpoints
+
+| Method | Endpoint | Authentication |
+|---|---|---|
+| GET | `/healthz` | No |
+| GET | `/readyz` | No |
+| GET | `/openapi.yaml` | No |
+| POST | `/api/v1/auth/register` | No |
+| POST | `/api/v1/auth/login` | No |
+| POST | `/api/v1/links` | Bearer JWT |
+| GET | `/api/v1/links` | Bearer JWT |
+| GET | `/api/v1/links/{code}` | Bearer JWT |
+| DELETE | `/api/v1/links/{code}` | Bearer JWT |
+| GET | `/api/v1/links/{code}/stats` | Bearer JWT |
+| GET | `/api/v1/stats/top` | Bearer JWT |
+| GET | `/{code}` | No |
+
+### Quick start
+
+```bash
+docker compose up -d --build --wait
+```
+
+The OpenAPI specification is available at
+http://localhost:8080/openapi.yaml.
+
+Validate the specification:
+
+```bash
+docker run --rm -v "$PWD/internal/transport/rest/openapi.yaml:/spec.yaml:ro" openapitools/openapi-generator-cli validate -i /spec.yaml
+```
+
+### Coverage
+
+| Package | Coverage | Required |
+|---|---:|---:|
+| pkg/cache | 96.9% | 85% |
+| internal/auth | 94.3% | 80% |
+| internal/transport/rest | 96.9% | 80% |
+| cmd/linkforged | 80.1% | 60% |
+
+Integration tests must use dedicated development databases
+because they remove existing test data.
