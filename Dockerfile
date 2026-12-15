@@ -10,6 +10,6 @@ FROM gcr.io/distroless/static:nonroot
 
 COPY --from=builder /linkforged /linkforged
 
-EXPOSE 7070
+EXPOSE 7070 8080
 
 ENTRYPOINT ["/linkforged"]
