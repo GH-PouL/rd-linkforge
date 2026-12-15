@@ -3,6 +3,7 @@ package link
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ var (
 	ErrInvalidExpiry     = errors.New("link: invalid expiry")
 	ErrEmptyOwner        = errors.New("link: owner is required")
 	ErrInvalidCursor     = errors.New("link: invalid cursor")
+	ErrInvalidTarget     = errors.New("link: invalid target URL")
 )
 
 // Link is a shortened URL.
@@ -86,6 +88,11 @@ func New(id uint64, target string) (Link, error) {
 	if !strings.HasPrefix(target, "http://") &&
 		!strings.HasPrefix(target, "https://") {
 		return Link{}, ErrUnsupportedScheme
+	}
+
+	u, err := url.Parse(target)
+	if err != nil || u.Hostname() == "" {
+		return Link{}, ErrInvalidTarget
 	}
 
 	return Link{
