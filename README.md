@@ -7,7 +7,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-**Milestones M1–M4 are implemented.**
+**Milestones M1–M5 are implemented.**
 
 - M1: Base62 codec, Link model and in-memory store.
 - M2: Shortener service with Shorten, Resolve, List and Delete operations.
@@ -15,6 +15,8 @@ The design is specified in the project TDD; this repository is the skeleton it d
   configuration, JSONL/CSV file I/O and operator CLI.
 - M4: Generic LRU cache, trie, TopK heap, random Base62 short-code
   generator, cache integration and benchmarks.
+- M5: Concurrent click ingestion pipeline, worker pool,
+  analytics counters and concurrency-safe LRU cache.
 
 The remaining milestones are under development.
 
@@ -171,3 +173,15 @@ go test ./...
 go vet ./...
 go test -cover ./internal/config ./internal/linkio ./cmd/linkctl
 ```
+
+
+## Concurrency
+
+- A single owner goroutine owns all analytics counters.
+- Other goroutines communicate with it through a request channel.
+- Pipeline uses an RWMutex to protect its lifecycle state and queue closure.
+- Submit takes a read lock to allow concurrent submissions while preventing queue closure during a send.
+- Shutdown takes the write lock, stops accepting events and closes the queue.
+- Workers drain the queue, flush their remaining batches and terminate.
+- If the shutdown deadline expires, the pipeline cancels its internal context.
+- LRU uses a single Mutex because even Get modifies the usage order.

@@ -3,6 +3,7 @@ package cache
 import (
 	"container/list"
 	"errors"
+	"sync"
 )
 
 type entry[K comparable, V any] struct {
@@ -11,8 +12,9 @@ type entry[K comparable, V any] struct {
 }
 
 // LRU is a least-recently-used cache.
-// It is not safe for concurrent use.
+// It is safe for concurrent use.
 type LRU[K comparable, V any] struct {
+	mu       sync.Mutex
 	capacity int
 	items    map[K]*list.Element
 	order    *list.List
@@ -33,12 +35,18 @@ func NewLRU[K comparable, V any](capacity int) (*LRU[K, V], error) {
 }
 
 func (c *LRU[K, V]) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	return len(c.items)
 }
 
 var _ Cache[string, int] = (*LRU[string, int])(nil)
 
 func (c *LRU[K, V]) Get(key K) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if elem, ok := c.items[key]; ok {
 		c.order.MoveToFront(elem)
 		return elem.Value.(entry[K, V]).value, true
@@ -49,6 +57,9 @@ func (c *LRU[K, V]) Get(key K) (V, bool) {
 }
 
 func (c *LRU[K, V]) Put(key K, value V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if elem, ok := c.items[key]; ok {
 		elem.Value = entry[K, V]{key: key, value: value}
 		c.order.MoveToFront(elem)
@@ -71,6 +82,9 @@ func (c *LRU[K, V]) Put(key K, value V) {
 }
 
 func (c *LRU[K, V]) Delete(key K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if elem, ok := c.items[key]; ok {
 		delete(c.items, key)
 		c.order.Remove(elem)
@@ -78,6 +92,9 @@ func (c *LRU[K, V]) Delete(key K) {
 }
 
 func (c *LRU[K, V]) Keys() []K {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	keys := make([]K, 0, len(c.items))
 
 	for elem := c.order.Front(); elem != nil; elem = elem.Next() {
