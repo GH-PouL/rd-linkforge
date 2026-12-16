@@ -142,3 +142,51 @@ func TestTrieDelete(t *testing.T) {
 		t.Error("Delete(empty) must return false")
 	}
 }
+
+func TestTrieUnicode(t *testing.T) {
+	tr := New()
+
+	for _, word := range []string{
+		"кішка", "кіт", "кіт-пес",
+		"café", "caféteria",
+		"猫", "猫咪",
+		"go🚀",
+	} {
+		if !tr.Insert(word) {
+			t.Fatalf("Insert(%q) failed", word)
+		}
+
+		if !tr.Contains(word) {
+			t.Errorf("Contains(%q) = false", word)
+		}
+	}
+
+	tests := []struct {
+		prefix string
+		limit  int
+		want   []string
+	}{
+		{"кі", 0, []string{"кіт", "кіт-пес", "кішка"}},
+		{"кі", 2, []string{"кіт", "кіт-пес"}},
+		{"caf", 0, []string{"café", "caféteria"}},
+		{"猫", 0, []string{"猫", "猫咪"}},
+		{"go", 0, []string{"go🚀"}},
+	}
+
+	for _, tt := range tests {
+		got := tr.WithPrefix(tt.prefix, tt.limit)
+
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("WithPrefix(%q, %d) = %q, want %q",
+				tt.prefix, tt.limit, got, tt.want)
+		}
+	}
+
+	if !tr.Delete("кіт") {
+		t.Error("Delete(кіт) failed")
+	}
+
+	if tr.Contains("кіт") || !tr.Contains("кіт-пес") {
+		t.Error("Unicode deletion corrupted the trie")
+	}
+}

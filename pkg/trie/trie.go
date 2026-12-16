@@ -129,7 +129,7 @@ func (t *Trie) WithPrefix(prefix string, limit int) []string {
 				return
 			}
 
-			walk(child, word+string(byte(ch)))
+			walk(child, word+string([]byte{byte(ch)}))
 		}
 	}
 
