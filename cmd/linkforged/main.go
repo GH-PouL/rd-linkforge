@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"flag"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,13 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
-	"github.com/skskuzan/rd-linkforge/internal/linkio"
-	"github.com/skskuzan/rd-linkforge/internal/store"
+	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
 	"github.com/skskuzan/rd-linkforge/internal/transport/tcp"
 	"github.com/skskuzan/rd-linkforge/pkg/cache"
+	"github.com/skskuzan/rd-linkforge/pkg/shortid"
 )
 
 const shutdownTimeout = 15 * time.Second
@@ -42,21 +44,8 @@ func run(
 	env func(string) (string, bool),
 	stderr io.Writer,
 ) int {
-	fs := flag.NewFlagSet("linkforged", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-
-	dbPath := fs.String("db", "", "path to the JSON Lines database")
-
-	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: linkforged -db FILE")
-	}
-
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-
-	if strings.TrimSpace(*dbPath) == "" || fs.NArg() != 0 {
-		fs.Usage()
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: linkforged")
 		return 2
 	}
 
@@ -84,20 +73,24 @@ func run(
 		return 1
 	}
 
-	links, err := linkio.LoadFile(*dbPath)
+	pool, err := pgxpool.New(ctx, cfg.PGDSN)
 	if err != nil {
-		fmt.Fprintln(stderr, "load database:", err)
+		fmt.Fprintln(stderr, "connect to postgres: invalid connection configuration")
+		return 1
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(ctx); err != nil {
+		fmt.Fprintln(stderr, "connect to postgres: connection failed")
 		return 1
 	}
 
-	st := store.New()
-
-	for _, l := range links {
-		if _, err := st.Create(ctx, l); err != nil {
-			fmt.Fprintf(stderr, "restore link %q: %v\n", l.Code, err)
-			return 1
-		}
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		fmt.Fprintln(stderr, "migrate: database schema initialization failed")
+		return 1
 	}
+
+	st := postgres.NewLinkStore(pool)
 
 	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
 	if err != nil {
@@ -105,7 +98,13 @@ func run(
 		return 1
 	}
 
-	svc := link.NewService(st, link.WithCache(lru))
+	generator := shortid.NewCodeGenerator(rand.Reader)
+
+	svc := link.NewService(
+		st,
+		link.WithCache(lru),
+		link.WithCodeGenerator(generator),
+	)
 
 	var srv transport.Server = tcp.NewServer(
 		cfg.TCPAddr,
@@ -122,7 +121,6 @@ func run(
 	logger.Info(
 		"resolver started",
 		"addr", srv.Addr(),
-		"links", st.Count(),
 	)
 
 	<-ctx.Done()

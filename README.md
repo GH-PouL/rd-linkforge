@@ -7,7 +7,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-**Milestones M1–M6 are implemented.**
+**Milestones M1–M7 are implemented.**
 
 - M1: Base62 codec, Link model and in-memory store.
 - M2: Shortener service with Shorten, Resolve, List and Delete operations.
@@ -19,6 +19,9 @@ The design is specified in the project TDD; this repository is the skeleton it d
   analytics counters and concurrency-safe LRU cache.
 - M6: TCP resolver, graceful shutdown, network client
   and multi-stage Docker image running as a non-root user.
+- M7: PostgreSQL stores for links and users, MongoDB storage
+  for raw click events, database-assigned IDs, concurrency-safe
+  short-code generator and Docker Compose integration.  
 
 The remaining milestones are under development.
 
@@ -26,32 +29,41 @@ The remaining milestones are under development.
 ## Layout
 
 ```
-cmd/      linkforge         service binary
-          linkctl           operator CLI: import, export, config, version
+cmd/
+  linkforged/               service binary                              M6 / M7
+  linkctl/                  operator CLI                               M3 / M6
 
 pkg/                        reusable libraries — a separate Go module
-  cache/    LRU[K,V]        bounded least-recently-used cache         M4
-  trie/     Trie            prefix index for alias autocomplete       M4
-  topk/     TopK            top-N ranking using a bounded heap        M4
-  shortid/  CodeGenerator  random Base62 short-code generator         M4
-
+  cache/    LRU[K,V]        concurrency-safe LRU cache                  M4 / M5
+  trie/     Trie            prefix index for alias autocomplete        M4
+  topk/     TopK            top-N ranking using a bounded heap          M4
+  shortid/  CodeGenerator   concurrency-safe Base62 code generator      M4 / M7
 
 internal/                   application code
-  base62/                   base62 encode/decode                       M1
-  store/                    in-memory link store                       M1
-  link/     Store           link persistence, declared by its consumer M1 / M7
-            Shortener       the domain service behind every transport  M2
-  click/    Ingester        non-blocking submission from the hot path  M5
-            Store           append-only raw event persistence          M7
-            Aggregator      time series and top-N queries              M5
-            Publisher       fan-out to live WebSocket subscribers      M9
-  auth/     Issuer          access token minting                       M9
-            Verifier        token validation for middleware            M9
-            UserStore       account persistence                        M7
-  transport/Server          uniform listener lifecycle                 M6 / M8
-  config/   Loader          environment-only configuration             M3
-  observability/Metrics     counters and histograms                    M10
+  base62/                   base62 encode/decode                        M1
+  store/                    in-memory link store                        M1
+    postgres/               PostgreSQL link and user stores             M7
+    mongodb/                MongoDB raw click store                     M7
+  link/     Store           link persistence contract                   M1 / M7
+            Shortener       domain service behind every transport       M2
+            CodeGenerator   short-code generation contract              M7
+  click/    Ingester        non-blocking click submission               M5
+            Store           append-only raw event persistence           M7
+            Aggregator      time series and top-N queries               M5
+            Publisher       fan-out to live WebSocket subscribers       M9
+  auth/     Issuer          access token minting                        M9
+            Verifier        token validation for middleware             M9
+            UserStore       account persistence                         M7
+  transport/
+            Server          uniform listener lifecycle                 M6 / M8
+    tcp/                    TCP resolver implementation                 M6
+  config/   Loader          environment-only configuration              M3
+  observability/Metrics     counters and histograms                     M10
   linkio/                   text, JSONL and CSV import/export           M3
+
+Dockerfile                  multi-stage service image                   M6
+compose.yaml                PostgreSQL, MongoDB and application         M7
+go.work                     Go workspace
 ```
 
 The `pkg/` tree is a second module so that reusable libraries stay free of any dependency on application code; `go.work` ties the two together for local development.
@@ -75,7 +87,6 @@ make build
 make test
 make cover
 make bench
-make tidy
 ```
 
 Requires Go 1.25+. Linting uses [golangci-lint](https://golangci-lint.run) (`brew install golangci-lint`).
@@ -107,7 +118,10 @@ The Shortener service provides four operations:
 - `List` — lists links by owner with cursor-based pagination.
 - `Delete` — removes a link after verifying ownership.
 
-The service uses the `link.Store` interface and an in-memory implementation.
+The service uses the `link.Store` interface with in-memory and
+PostgreSQL implementations. When a code generator is configured,
+the generator supplies the short code and the database assigns
+the link ID. The original sequential-ID mode remains supported.
 
 
 ## Testing
@@ -115,9 +129,15 @@ The service uses the `link.Store` interface and an in-memory implementation.
 Run all tests in both modules with the race detector:
 
 ```bash
-go test -race ./...
+go test -race -p 1 ./...
 go test -race ./pkg/...
 ```
+
+Database integration tests are skipped when their LF_TEST
+environment variables are not set.
+
+The `-p 1` flag prevents PostgreSQL integration tests in
+different packages from interfering with each other.
 
 
 ## Complexity
@@ -204,11 +224,44 @@ The TCP resolver listens on port 7070 and handles concurrent client connections.
 | Internal error | `ERR internal` |
 
 ```bash
-go run ./cmd/linkctl import -in urls.txt -db links.jsonl
-docker build -t linkforged .
-docker run -d --name linkforged -p 127.0.0.1:7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" -e LF_PG_DSN=unused -e LF_MONGO_URI=unused -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef linkforged -db /data/links.jsonl
-go run ./cmd/linkctl resolve 000001
-docker stop linkforged
-docker logs linkforged
-docker rm linkforged
+docker compose up -d --build --wait
+docker compose logs app
+go run ./cmd/linkctl resolve hello1
+docker compose stop app
+docker compose logs app
 ```
+
+Docker sends SIGTERM to the service when stopping the container.
+The resolver stops accepting new connections, closes idle
+connections and allows active requests to finish before closing
+the PostgreSQL connection pool.
+
+
+## Databases
+
+PostgreSQL 16 stores persistent links and user accounts.
+MongoDB 7 stores append-only raw click events with automatic expiration.
+
+- `users`: UUID primary key and unique index on `lower(email)`.
+- `links`: bigserial primary key, unique code and composite index on `(owner_id, id)`.
+- `clicks`: compound index on `(code, ts)` and a 90-day TTL index on `ts`.
+- Database schemas and indexes are created idempotently.
+
+Start the databases and run integration tests (PowerShell):
+
+```powershell
+docker compose up -d --wait postgres mongo
+$env:LF_TEST_PG_DSN = "postgres://postgres:linkforge@localhost:5432/linkforge"
+$env:LF_TEST_MONGO_URI = "mongodb://localhost:27017"
+go test -race -cover -p 1 ./...
+go test -race ./pkg/...
+```
+
+Start the complete service:
+
+```bash
+docker compose up -d --build --wait
+```
+
+MongoDB integration with the running service is deferred to M8.
+Database integration tests must use dedicated development databases.
