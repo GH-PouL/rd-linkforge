@@ -228,9 +228,12 @@ func askResolver(addr, command string) (string, error) {
 }
 
 func TestRunFullLifecycle(t *testing.T) {
+
 	dsn := os.Getenv("LF_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LF_TEST_PG_DSN is not set")
+	mongoURI := os.Getenv("LF_TEST_MONGO_URI")
+
+	if dsn == "" || mongoURI == "" {
+		t.Skip("LF_TEST_PG_DSN and LF_TEST_MONGO_URI are not set")
 	}
 
 	dbCtx, dbCancel := context.WithTimeout(
@@ -301,6 +304,8 @@ func TestRunFullLifecycle(t *testing.T) {
 
 	env := validEnv(freeAddr(t))
 	env["LF_PG_DSN"] = dsn
+	env["LF_MONGO_URI"] = mongoURI
+	env["LF_HTTP_ADDR"] = freeAddr(t)
 
 	writer := &readyWriter{
 		ready: make(chan string, 1),

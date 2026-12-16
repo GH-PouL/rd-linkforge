@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,17 +16,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/skskuzan/rd-linkforge/internal/auth"
+	"github.com/skskuzan/rd-linkforge/internal/click"
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
+	"github.com/skskuzan/rd-linkforge/internal/store/mongodb"
 	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
+	"github.com/skskuzan/rd-linkforge/internal/transport/rest"
 	"github.com/skskuzan/rd-linkforge/internal/transport/tcp"
 	"github.com/skskuzan/rd-linkforge/pkg/cache"
 	"github.com/skskuzan/rd-linkforge/pkg/shortid"
 )
 
-const shutdownTimeout = 15 * time.Second
+const (
+	shutdownTimeout = 15 * time.Second
+	cacheTTL        = 5 * time.Minute
+	tokenTTL        = 15 * time.Minute
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(
@@ -90,9 +103,43 @@ func run(
 		return 1
 	}
 
+	client, err := mongo.Connect(
+		options.Client().ApplyURI(cfg.MongoURI),
+	)
+	if err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: invalid connection configuration")
+		return 1
+	}
+
+	defer func() {
+		disconnectCtx, cancel := context.WithTimeout(
+			context.Background(), shutdownTimeout,
+		)
+		defer cancel()
+
+		if err := client.Disconnect(disconnectCtx); err != nil {
+			logger.Error("disconnect mongodb failed")
+		}
+	}()
+
+	if err := client.Ping(ctx, nil); err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: connection failed")
+		return 1
+	}
+
+	clickStore := mongodb.NewClickStore(client.Database("linkforge"))
+
+	if err := clickStore.EnsureIndexes(ctx); err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: index initialization failed")
+		return 1
+	}
+
 	st := postgres.NewLinkStore(pool)
 
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
+	lru, err := cache.NewLRU[string, link.Link](
+		cfg.CacheSize,
+		cache.WithTTL(cacheTTL),
+	)
 	if err != nil {
 		fmt.Fprintln(stderr, "create cache:", err)
 		return 1
@@ -106,37 +153,115 @@ func run(
 		link.WithCodeGenerator(generator),
 	)
 
-	var srv transport.Server = tcp.NewServer(
-		cfg.TCPAddr,
-		svc,
-		tcp.WithLogger(logger),
+	tokens, err := auth.NewTokens(
+		[]byte(cfg.JWTSecret),
+		tokenTTL,
 	)
-
-	// Keep active requests alive during graceful shutdown.
-	if err := srv.Start(context.WithoutCancel(ctx)); err != nil {
-		fmt.Fprintln(stderr, "start resolver:", err)
+	if err != nil {
+		fmt.Fprintln(stderr, "create tokens:", err)
 		return 1
 	}
 
-	logger.Info(
-		"resolver started",
-		"addr", srv.Addr(),
+	accounts := auth.NewService(
+		postgres.NewUserStore(pool),
+		tokens,
 	)
+
+	mac := hmac.New(sha256.New, []byte(cfg.JWTSecret))
+	mac.Write([]byte("ip-hash"))
+	ipHashKey := mac.Sum(nil)
+
+	counters := click.NewCounters()
+
+	pipeline := click.NewPipeline(
+		clickStore,
+		click.WithSink(counters),
+	)
+	pipeline.Start()
+
+	servers := []transport.Server{
+		tcp.NewServer(
+			cfg.TCPAddr,
+			svc,
+			tcp.WithLogger(logger),
+		),
+
+		rest.NewServer(
+			cfg.HTTPAddr,
+			svc,
+			rest.WithVerifier(tokens),
+			rest.WithAccounts(accounts),
+			rest.WithIngester(pipeline),
+			rest.WithAggregator(counters),
+			rest.WithIPHashKey(ipHashKey),
+			rest.WithLogger(logger),
+			rest.WithReadiness(func(ctx context.Context) error {
+				pgErr := pool.Ping(ctx)
+				if pgErr != nil {
+					pgErr = errors.New("postgres ping failed")
+				}
+
+				mongoErr := client.Ping(ctx, nil)
+				if mongoErr != nil {
+					mongoErr = errors.New("mongodb ping failed")
+				}
+
+				return errors.Join(pgErr, mongoErr)
+			}),
+		),
+	}
+
+	shutdown := func(started []transport.Server) error {
+		shutdownCtx, cancel := context.WithTimeout(
+			context.Background(),
+			shutdownTimeout,
+		)
+		defer cancel()
+
+		var shutdownErr error
+
+		for _, srv := range started {
+			shutdownErr = errors.Join(
+				shutdownErr,
+				srv.Shutdown(shutdownCtx),
+			)
+		}
+
+		shutdownErr = errors.Join(
+			shutdownErr,
+			pipeline.Shutdown(shutdownCtx),
+		)
+
+		counters.Close()
+
+		return shutdownErr
+	}
+
+	for i, srv := range servers {
+		if err := srv.Start(context.WithoutCancel(ctx)); err != nil {
+			fmt.Fprintln(stderr, "start listener:", err)
+
+			if err := shutdown(servers[:i]); err != nil {
+				logger.Error("startup cleanup failed", "error", err)
+			}
+
+			return 1
+		}
+
+		logger.Info("listening", "addr", srv.Addr())
+	}
+
+	logger.Info("resolver started", "addr", servers[0].Addr())
 
 	<-ctx.Done()
 
-	shutdownCtx, cancel := context.WithTimeout(
-		context.Background(),
-		shutdownTimeout,
-	)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("shutdown resolver", "error", err)
+	if err := shutdown(servers); err != nil {
+		logger.Error("shutdown failed", "error", err)
 		return 1
 	}
 
 	logger.Info("resolver stopped")
+	logger.Info("stopped")
 
 	return 0
 }
