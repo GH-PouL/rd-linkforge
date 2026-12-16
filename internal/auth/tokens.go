@@ -77,7 +77,7 @@ func (t *Tokens) Issue(ctx context.Context, u User) (Token, error) {
 
 	return Token{
 		Value:     value,
-		ExpiresAt: expiresAt.Time.UTC(),
+		ExpiresAt: expiresAt.UTC(),
 	}, nil
 }
 
@@ -109,6 +109,6 @@ func (t *Tokens) Verify(ctx context.Context, token string) (Claims, error) {
 
 	return Claims{
 		UserID:    claims.Subject,
-		ExpiresAt: claims.ExpiresAt.Time.UTC(),
+		ExpiresAt: claims.ExpiresAt.UTC(),
 	}, nil
 }
