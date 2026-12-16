@@ -257,3 +257,53 @@ func TestConfigLogValue(t *testing.T) {
 		t.Errorf("redacted fields = %d, want 3", count)
 	}
 }
+
+func TestEnvLoaderErrorsDoNotExposeSecrets(t *testing.T) {
+	tests := []struct {
+		name   string
+		secret string
+	}{
+		{"valid JWT secret", "valid-jwt-secret-12345678901234567890"},
+		{"invalid JWT secret", "short-jwt-secret"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{
+				"LF_PG_DSN":     "postgres://user:pg-secret-password@localhost/db",
+				"LF_MONGO_URI":  "mongodb://user:mongo-secret-password@localhost/db",
+				"LF_JWT_SECRET": tt.secret,
+				"LF_CACHE_SIZE": "0",
+			}
+
+			lookup := func(key string) (string, bool) {
+				value, ok := env[key]
+				return value, ok
+			}
+
+			_, err := NewEnvLoader(lookup).Load(context.Background())
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatal("expected invalid configuration error")
+			}
+
+			for _, key := range []string{
+				"LF_PG_DSN",
+				"LF_MONGO_URI",
+				"LF_JWT_SECRET",
+			} {
+				if strings.Contains(err.Error(), env[key]) {
+					t.Errorf("Load() error exposes %s value", key)
+				}
+			}
+
+			for _, password := range []string{
+				"pg-secret-password",
+				"mongo-secret-password",
+			} {
+				if strings.Contains(err.Error(), password) {
+					t.Error("Load() error exposes a database password")
+				}
+			}
+		})
+	}
+}
