@@ -17,7 +17,7 @@ func run(
 	stdout, stderr io.Writer,
 ) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: linkctl <import|export|config|version>")
+		fmt.Fprintln(stderr, "usage: linkctl <import|export|config|version|resolve>")
 		return 2
 	}
 
@@ -72,6 +72,9 @@ func run(
 
 	case "export":
 		return runExport(ctx, args[1:], stdout, stderr)
+
+	case "resolve":
+		return runResolve(ctx, args[1:], stdout, stderr)
 
 	default:
 		fmt.Fprintf(stderr, "unknown command: %s\n", args[0])
