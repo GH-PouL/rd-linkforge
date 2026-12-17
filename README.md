@@ -437,3 +437,7 @@ assets from a CDN and therefore requires internet access.
 Development Compose credentials must not be reused in production.
 
 
+### Coursework changes
+
+[Full course project implementation diff](https://github.com/GH-PouL/rd-linkforge/compare/3d696bb...a38fe7c)
+
