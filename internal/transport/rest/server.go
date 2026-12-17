@@ -14,6 +14,7 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/auth"
 	"github.com/skskuzan/rd-linkforge/internal/click"
 	"github.com/skskuzan/rd-linkforge/internal/link"
+	"github.com/skskuzan/rd-linkforge/internal/observability"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
 )
 
@@ -41,6 +42,7 @@ type Server struct {
 	liveCtx    context.Context
 	liveCancel context.CancelFunc
 	liveWG     sync.WaitGroup
+	metrics    observability.Metrics
 }
 
 var _ transport.Server = (*Server)(nil)
@@ -61,6 +63,7 @@ func NewServer(addr string, links link.Shortener, opts ...Option) *Server {
 		publisher:  click.NoopPublisher{},
 		liveCtx:    liveCtx,
 		liveCancel: liveCancel,
+		metrics:    observability.NoopMetrics{},
 	}
 
 	for _, opt := range opts {
@@ -70,7 +73,7 @@ func NewServer(addr string, links link.Shortener, opts ...Option) *Server {
 	}
 
 	s.http = &http.Server{
-		Handler:           s.routes(),
+		Handler:           s.instrument(s.routes()),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelError),

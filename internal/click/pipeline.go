@@ -183,6 +183,9 @@ func (p *Pipeline) worker() {
 	for {
 		select {
 		case c, ok := <-p.queue:
+			if p.metrics != nil {
+				p.metrics.SetQueueDepth(len(p.queue))
+			}
 			if !ok {
 				p.flush(batch)
 				return

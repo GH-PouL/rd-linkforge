@@ -7,6 +7,7 @@ import (
 
 	"github.com/skskuzan/rd-linkforge/internal/auth"
 	"github.com/skskuzan/rd-linkforge/internal/click"
+	"github.com/skskuzan/rd-linkforge/internal/observability"
 )
 
 type Accounts interface {
@@ -84,6 +85,14 @@ func WithPublisher(p click.Publisher) Option {
 	return func(s *Server) {
 		if p != nil {
 			s.publisher = p
+		}
+	}
+}
+
+func WithMetrics(m observability.Metrics) Option {
+	return func(s *Server) {
+		if m != nil {
+			s.metrics = m
 		}
 	}
 }

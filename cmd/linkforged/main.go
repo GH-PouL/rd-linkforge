@@ -23,6 +23,7 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/click"
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
+	"github.com/skskuzan/rd-linkforge/internal/observability"
 	"github.com/skskuzan/rd-linkforge/internal/store/mongodb"
 	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
@@ -146,11 +147,13 @@ func run(
 	}
 
 	generator := shortid.NewCodeGenerator(rand.Reader)
+	metrics := observability.NewPrometheus()
 
 	svc := link.NewService(
 		st,
 		link.WithCache(lru),
 		link.WithCodeGenerator(generator),
+		link.WithMetrics(metrics),
 	)
 
 	tokens, err := auth.NewTokens(
@@ -180,6 +183,7 @@ func run(
 		clickStore,
 		click.WithSink(counters),
 		click.WithPublisher(publisher),
+		click.WithMetrics(metrics),
 	)
 	pipeline.Start()
 
@@ -200,6 +204,7 @@ func run(
 			rest.WithIPHashKey(ipHashKey),
 			rest.WithLogger(logger),
 			rest.WithPublisher(publisher),
+			rest.WithMetrics(metrics),
 			rest.WithReadiness(func(ctx context.Context) error {
 				pgErr := pool.Ping(ctx)
 				if pgErr != nil {
@@ -214,6 +219,7 @@ func run(
 				return errors.Join(pgErr, mongoErr)
 			}),
 		),
+		rest.NewAdminServer(cfg.AdminAddr, metrics.Handler(), logger),
 	}
 
 	shutdown := func(started []transport.Server) error {

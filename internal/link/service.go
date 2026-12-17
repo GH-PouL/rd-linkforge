@@ -26,9 +26,20 @@ type Service struct {
 	generator CodeGenerator
 	nextID    uint64
 	now       func() time.Time
+	metrics   CacheMetrics
 }
 
 type Option func(*Service)
+
+type CacheMetrics interface {
+	ObserveCacheLookup(hit bool)
+}
+
+func WithMetrics(m CacheMetrics) Option {
+	return func(s *Service) {
+		s.metrics = m
+	}
+}
 
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) {
@@ -209,7 +220,13 @@ func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
 	var l Link
 
 	if s.cache != nil {
-		if cached, ok := s.cache.Get(code); ok {
+		cached, ok := s.cache.Get(code)
+
+		if s.metrics != nil {
+			s.metrics.ObserveCacheLookup(ok)
+		}
+
+		if ok {
 			l = cached
 		} else {
 			found, err := s.store.ByCode(ctx, code)
