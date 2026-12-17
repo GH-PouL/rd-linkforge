@@ -43,6 +43,7 @@ type Server struct {
 	liveCancel context.CancelFunc
 	liveWG     sync.WaitGroup
 	metrics    observability.Metrics
+	limiter    *rateLimiter
 }
 
 var _ transport.Server = (*Server)(nil)
@@ -169,11 +170,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/docs", s.swaggerUI)
 
 	if s.accounts != nil {
-		mux.HandleFunc("POST /api/v1/auth/register", s.register)
-		mux.HandleFunc("POST /api/v1/auth/login", s.login)
+		mux.HandleFunc("POST /api/v1/auth/register", s.rateLimited(s.register))
+		mux.HandleFunc("POST /api/v1/auth/login", s.rateLimited(s.login))
 	}
 
-	mux.HandleFunc("POST /api/v1/links", s.requireAuth(s.createLink))
+	mux.HandleFunc("POST /api/v1/links", s.rateLimited(s.requireAuth(s.createLink)))
 	mux.HandleFunc("GET /api/v1/links", s.requireAuth(s.listLinks))
 	mux.HandleFunc("GET /api/v1/links/{code}", s.requireAuth(s.getLink))
 	mux.HandleFunc("DELETE /api/v1/links/{code}", s.requireAuth(s.deleteLink))

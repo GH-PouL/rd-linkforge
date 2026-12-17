@@ -21,18 +21,25 @@ type CodeGenerator interface {
 // when the store and cache are safe for concurrent use.
 // Shorten is also safe when a code generator is configured.
 type Service struct {
-	store     Store
-	cache     Cache
-	generator CodeGenerator
-	nextID    uint64
-	now       func() time.Time
-	metrics   CacheMetrics
+	store        Store
+	cache        Cache
+	generator    CodeGenerator
+	nextID       uint64
+	now          func() time.Time
+	metrics      CacheMetrics
+	targetPolicy func(string) error
 }
 
 type Option func(*Service)
 
 type CacheMetrics interface {
 	ObserveCacheLookup(hit bool)
+}
+
+func WithTargetPolicy(policy func(string) error) Option {
+	return func(s *Service) {
+		s.targetPolicy = policy
+	}
 }
 
 func WithMetrics(m CacheMetrics) Option {
@@ -96,6 +103,12 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 
 	if _, err := New(0, req.Target); err != nil {
 		return Link{}, err
+	}
+
+	if s.targetPolicy != nil {
+		if err := s.targetPolicy(req.Target); err != nil {
+			return Link{}, err
+		}
 	}
 
 	if !req.ExpiresAt.IsZero() && !req.ExpiresAt.After(s.now()) {

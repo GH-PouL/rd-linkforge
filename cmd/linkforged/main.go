@@ -154,6 +154,7 @@ func run(
 		link.WithCache(lru),
 		link.WithCodeGenerator(generator),
 		link.WithMetrics(metrics),
+		link.WithTargetPolicy(link.ValidatePublicTarget),
 	)
 
 	tokens, err := auth.NewTokens(
@@ -205,6 +206,7 @@ func run(
 			rest.WithLogger(logger),
 			rest.WithPublisher(publisher),
 			rest.WithMetrics(metrics),
+			rest.WithRateLimit(30, time.Minute),
 			rest.WithReadiness(func(ctx context.Context) error {
 				pgErr := pool.Ping(ctx)
 				if pgErr != nil {
