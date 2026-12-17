@@ -324,3 +324,116 @@ docker run --rm -v "$PWD/internal/transport/rest/openapi.yaml:/spec.yaml:ro" ope
 
 Integration tests must use dedicated development databases
 because they remove existing test data.
+
+
+## Course project — final demo
+
+LinkForge is a modular Go service for URL shortening and real-time click
+analytics. It integrates REST, TCP, WebSocket, PostgreSQL, MongoDB,
+JWT authentication, a concurrent TTL cache, and Prometheus metrics.
+
+### Start
+
+```sh
+docker compose up -d --build --wait
+```
+
+| Endpoint | Purpose |
+|---|---|
+| http://localhost:8080/api/docs | Swagger UI |
+| http://localhost:8080/openapi.yaml | OpenAPI specification |
+| http://localhost:8080/healthz | Liveness |
+| http://localhost:8080/readyz | Database readiness |
+| ws://localhost:8080/ws/live | Authenticated live click events |
+| localhost:7070 | TCP resolver |
+| http://localhost:6060/metrics | Prometheus metrics |
+| http://localhost:6060/debug/pprof/ | Go profiling |
+
+The admin port is published only on the host loopback interface.
+
+### Demo scenario
+
+1. Open Swagger UI, register a user, and log in.
+2. Authorize using the returned JWT access token.
+3. Create links with generated codes and custom aliases.
+4. Verify alias conflicts (409) and validation errors (400).
+5. Connect to `/ws/live` with an `Authorization: Bearer <token>` header.
+6. Follow a short link and observe the 302 response and live click event.
+7. Verify 404 for an unknown code and 410 for an expired link.
+8. Query hourly and daily statistics and top-N links.
+9. Resolve a short code over TCP:
+
+   ```
+   go run ./cmd/linkctl resolve <code>
+   ```
+
+10. Demonstrate the operator CLI file import/export commands.
+11. Inspect Prometheus metrics and pprof.
+12. Stop the application and observe graceful shutdown:
+
+    ```
+    docker compose stop app
+    docker compose logs app
+    ```
+
+### Integration tests and coverage
+
+Start PostgreSQL and MongoDB without the application:
+
+```sh
+docker compose stop app
+docker compose up -d --wait postgres mongo
+```
+
+For PowerShell:
+
+```powershell
+$env:LF_TEST_PG_DSN = "postgres://postgres:linkforge@localhost:5432/linkforge"
+$env:LF_TEST_MONGO_URI = "mongodb://localhost:27017"
+
+go test -race ./...
+go test -race ./pkg/...
+```
+
+PostgreSQL integration test packages use isolated temporary schemas,
+which prevent conflicts during concurrent package execution.
+
+### Measured results
+
+Local Docker Desktop environment, Linux/amd64 container, one cached
+short link, 100 concurrent workers, 10-second benchmark.
+
+```sh
+hey -z 10s -c 100 -q 50 -disable-redirects http://localhost:8080/<code>
+```
+
+| Metric | Target | Measured |
+|---|---:|---:|
+| Internal statement coverage | 75% | **90.0%** |
+| Pkg statement coverage | 90% | **97.9%** |
+| Docker image size | < 20 MB | **15.9 MB** |
+| Redirect throughput | 5,000 RPS | **4,980 RPS** |
+| Redirect p99 latency | <= 5 ms | **3.5 ms** |
+
+Average latency: 1.7 ms. All 49,824 responses were HTTP 302.
+
+The image uses a multi-stage build, a non-root distroless runtime,
+and UPX executable compression.
+
+### Security and operational notes
+
+- JWT authentication and owner-based authorization.
+- Password hashing and redacted configuration secrets.
+- Rate limiting for registration, login, and link creation.
+- Public-target policy blocking obvious private and local addresses.
+- Bounded, non-blocking WebSocket subscriber queues.
+- Local-only administration endpoint.
+
+The URL policy does not perform full DNS-based validation. Refresh
+tokens and additional user roles remain future extensions. The
+current LRU uses a mutex rather than sharding; the measured cached
+redirect latency already meets the target. Swagger UI loads pinned
+assets from a CDN and therefore requires internet access.
+Development Compose credentials must not be reused in production.
+
+
