@@ -30,8 +30,9 @@ type Pipeline struct {
 	batchSize     int
 	flushInterval time.Duration
 
-	metrics Metrics
-	sink    BatchSink
+	metrics   Metrics
+	sink      BatchSink
+	publisher Publisher
 
 	queue chan Click
 
@@ -219,6 +220,13 @@ func (p *Pipeline) flush(batch []Click) {
 	if p.sink != nil {
 		p.sink.Add(batch)
 	}
+
+	if p.publisher != nil {
+		for _, event := range batch {
+			p.publisher.Publish(event)
+		}
+	}
+
 }
 
 func (p *Pipeline) observeDropped() {
@@ -255,5 +263,11 @@ func (p *Pipeline) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		p.cancel()
 		return ctx.Err()
+	}
+}
+
+func WithPublisher(publisher Publisher) PipelineOption {
+	return func(p *Pipeline) {
+		p.publisher = publisher
 	}
 }

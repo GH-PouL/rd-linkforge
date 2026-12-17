@@ -79,3 +79,11 @@ func WithLogger(l *slog.Logger) Option {
 		}
 	}
 }
+
+func WithPublisher(p click.Publisher) Option {
+	return func(s *Server) {
+		if p != nil {
+			s.publisher = p
+		}
+	}
+}

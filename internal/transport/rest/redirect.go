@@ -21,6 +21,7 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		IPHash:    hashIP(s.ipHashKey, r.RemoteAddr),
 		Referer:   r.Referer(),
 		UserAgent: r.UserAgent(),
+		OwnerID:   l.OwnerID,
 	})
 
 	w.Header().Set("Cache-Control", "private, max-age=0")

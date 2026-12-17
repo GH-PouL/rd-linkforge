@@ -36,11 +36,19 @@ type Server struct {
 	ipHashKey  []byte
 	now        func() time.Time
 	logger     *slog.Logger
+
+	publisher  click.Publisher
+	liveCtx    context.Context
+	liveCancel context.CancelFunc
+	liveWG     sync.WaitGroup
 }
 
 var _ transport.Server = (*Server)(nil)
 
 func NewServer(addr string, links link.Shortener, opts ...Option) *Server {
+
+	liveCtx, liveCancel := context.WithCancel(context.Background())
+
 	s := &Server{
 		addr:       addr,
 		links:      links,
@@ -50,6 +58,9 @@ func NewServer(addr string, links link.Shortener, opts ...Option) *Server {
 		now:        time.Now,
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		readiness:  func(context.Context) error { return nil },
+		publisher:  click.NoopPublisher{},
+		liveCtx:    liveCtx,
+		liveCancel: liveCancel,
 	}
 
 	for _, opt := range opts {
@@ -110,21 +121,35 @@ func (s *Server) Addr() string {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.started = true
+	s.liveCancel()
 	listener := s.listener
 	s.mu.Unlock()
 
-	if listener == nil {
-		return nil
+	var err error
+
+	if listener != nil {
+		err = s.http.Shutdown(ctx)
+		_ = listener.Close()
+
+		if err != nil {
+			_ = s.http.Close()
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+		}
 	}
 
-	err := s.http.Shutdown(ctx)
-	_ = listener.Close()
+	done := make(chan struct{})
 
-	if err != nil {
-		_ = s.http.Close()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	go func() {
+		s.liveWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 
 	return err
@@ -137,6 +162,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /readyz", s.readyz)
 
 	mux.HandleFunc("GET /openapi.yaml", s.openAPI)
+	mux.HandleFunc("GET /ws/live", s.requireAuth(s.live))
 
 	if s.accounts != nil {
 		mux.HandleFunc("POST /api/v1/auth/register", s.register)

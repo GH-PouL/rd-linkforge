@@ -173,9 +173,13 @@ func run(
 
 	counters := click.NewCounters()
 
+	publisher := click.NewHub()
+	defer publisher.Close()
+
 	pipeline := click.NewPipeline(
 		clickStore,
 		click.WithSink(counters),
+		click.WithPublisher(publisher),
 	)
 	pipeline.Start()
 
@@ -195,6 +199,7 @@ func run(
 			rest.WithAggregator(counters),
 			rest.WithIPHashKey(ipHashKey),
 			rest.WithLogger(logger),
+			rest.WithPublisher(publisher),
 			rest.WithReadiness(func(ctx context.Context) error {
 				pgErr := pool.Ping(ctx)
 				if pgErr != nil {

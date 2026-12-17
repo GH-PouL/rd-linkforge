@@ -13,6 +13,7 @@ type Click struct {
 	Referer   string
 	UserAgent string
 	Country   string
+	OwnerID   string
 }
 
 // Granularity is the bucket width of a time series.
