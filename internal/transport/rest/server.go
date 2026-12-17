@@ -163,6 +163,7 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /openapi.yaml", s.openAPI)
 	mux.HandleFunc("GET /ws/live", s.requireAuth(s.live))
+	mux.HandleFunc("GET /api/docs", s.swaggerUI)
 
 	if s.accounts != nil {
 		mux.HandleFunc("POST /api/v1/auth/register", s.register)
